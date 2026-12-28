@@ -1,0 +1,78 @@
+# Copyright (c) 2026 iinukami and contributors.
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
+name: 图库原生发行包验收
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  native-package:
+    name: ${{ matrix.target }} 安装包
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: win32-x64
+            arch: x64
+          - runner: macos-15
+            target: darwin-arm64
+            arch: arm64
+    defaults:
+      run:
+        shell: bash
+        working-directory: whalelife-plugin-gallery
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: whalelife-plugin-gallery
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 检出宿主 v0.1.40 及最低兼容版本的历史
+        uses: actions/checkout@v4
+        with:
+          repository: iinukami/whalelife
+          ref: a0d71f7ffafbdca71ebdd4dfeafe2b0419b9a15a
+          path: whalelife
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          architecture: ${{ matrix.arch }}
+      - name: 安装宿主依赖
+        working-directory: whalelife
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: 安装本机平台依赖
+        run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
+      - name: 类型检查、原生构建及宿主兼容测试
+        run: |
+          npm run check
+          npm run build -- --target=${{ matrix.target }}
+          npm test
+      - name: 生成对应平台的官方格式安装包
+        run: node scripts/package-release.mjs
+      - name: 验证 Windows 正式旧包升级
+        if: matrix.target == 'win32-x64'
+        run: |
+          old="../gallery-0.1.4-win32-x64.wlpkg.gz"
+          curl --fail --location --retry 2 --output "$old" https://github.com/iinukami/whalelife-plugin-gallery/releases/download/v0.1.4/gallery-0.1.4-win32-x64.wlpkg.gz
+          echo "f076a8613cd4672d5e3fbc164012a8a866d8a3e2850f4a669c14febfdda8c61a  $old" | sha256sum --check
+          node scripts/smoke-package.mjs dist/release/*-win32-x64.wlpkg.gz "$old"
+      - name: 验证 Apple Silicon 原生图片处理及旧版图库数据
+        if: matrix.target == 'darwin-arm64'
+        run: node scripts/smoke-package.mjs dist/release/*-darwin-arm64.wlpkg.gz
+      - name: 保存通过验收的安装包和摘要
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-${{ matrix.target }}-${{ github.sha }}
+          path: whalelife-plugin-gallery/dist/release/
+          if-no-files-found: error
+          compression-level: 0

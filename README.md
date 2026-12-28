@@ -29,13 +29,17 @@ npm ci
 cd ..
 git clone https://github.com/iinukami/whalelife-plugin-gallery.git
 cd whalelife-plugin-gallery
-npm ci --ignore-scripts
+npm ci --include=optional --ignore-scripts
 npm run build
 npm run check
 npm test
 ```
 
-将 `dist/gallery/` 安装到宿主 `plugins/gallery/`。首次安装后启动宿主；升级保留已有 `data/`，不要覆盖用户配置。
+图库按运行 Node.js 的系统和架构打包。Apple Silicon 使用 ARM64 版 Node.js，在 Mac 上执行 `npm run build -- --target=darwin-arm64`。Windows x64 使用 `npm run build -- --target=win32-x64`。请分别在对应机器执行上面的依赖安装步骤，以取得该平台的 sharp 与 libvips。构建会使用包内的原生模块实际编码一张 WebP。
+
+发行候选在干净的已提交检出中运行 `node scripts/package-release.mjs`，生成 `dist/release/gallery-<版本>-<系统>-<架构>.wlpkg.gz` 和摘要。运行 `node scripts/smoke-package.mjs <新版包>` 验收安装和已有图库资料；有经过核验的同平台旧包时，将旧包作为第二个参数验证替换及回退。仓库的「图库原生发行包验收」工作流分别在 Windows x64 和 Apple Silicon 执行这些检查，通过后保存候选附件。商店可安装的平台和版本以宿主发行清单为准。
+
+升级前可在图库导出备份。原图、标签及向量随 `plugins/gallery/data/` 保留，插件配置由宿主管理。0.1.4 的官方发行包仅登记 Windows x64。对于手工安装的 Mac 旧版，需先核对原发行来源和程序文件清单，再判断能否由商店原地更新。
 
 测试只使用模拟模型/平台和隔离目录，不使用个人账号或正式记忆。兼容测试覆盖当前宿主及既有最低宿主基线；运行测试前须保留宿主 Git 历史。
 
