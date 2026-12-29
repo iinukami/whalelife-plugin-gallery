@@ -25,6 +25,12 @@ jobs:
           - runner: macos-26
             target: darwin-arm64
             arch: arm64
+          - runner: ubuntu-24.04
+            target: linux-x64
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+            arch: arm64
     defaults:
       run:
         shell: bash
@@ -35,11 +41,11 @@ jobs:
           path: whalelife-plugin-gallery
           fetch-depth: 0
           persist-credentials: false
-      - name: 检出宿主 v0.1.40 及最低兼容版本的历史
+      - name: 检出宿主 v0.1.41 及最低兼容版本的历史
         uses: actions/checkout@v4
         with:
           repository: iinukami/whalelife
-          ref: a0d71f7ffafbdca71ebdd4dfeafe2b0419b9a15a
+          ref: 1fa7c63fb31520a1b5df2a9ef4237b0d64f8f235
           path: whalelife
           fetch-depth: 0
           persist-credentials: false
@@ -61,21 +67,30 @@ jobs:
         if: matrix.target == 'win32-x64'
         shell: pwsh
         run: npm test
-      - name: macOS 新旧宿主兼容测试
-        if: matrix.target == 'darwin-arm64'
+      - name: macOS 和 Linux 新旧宿主兼容测试
+        if: runner.os != 'Windows'
         run: npm test
       - name: 生成对应平台的官方格式安装包
         run: node scripts/package-release.mjs
-      - name: 验证 Windows 正式旧包升级
-        if: matrix.target == 'win32-x64'
+      - name: 验证 Windows 与 Apple Silicon 正式旧包升级
+        if: runner.os != 'Linux'
         run: |
-          old="../gallery-0.1.4-win32-x64.wlpkg.gz"
-          curl --fail --location --retry 2 --output "$old" https://github.com/iinukami/whalelife-plugin-gallery/releases/download/v0.1.4/gallery-0.1.4-win32-x64.wlpkg.gz
-          echo "f076a8613cd4672d5e3fbc164012a8a866d8a3e2850f4a669c14febfdda8c61a  $old" | sha256sum --check
-          node scripts/smoke-package.mjs dist/release/*-win32-x64.wlpkg.gz "$old"
-      - name: 验证 Apple Silicon 原生图片处理及旧版图库数据
-        if: matrix.target == 'darwin-arm64'
-        run: node scripts/smoke-package.mjs dist/release/*-darwin-arm64.wlpkg.gz
+          old="gallery-0.1.5-${{ matrix.target }}.wlpkg.gz"
+          curl --fail --location --retry 2 --output "../$old" "https://github.com/iinukami/whalelife-plugin-gallery/releases/download/v0.1.5/$old"
+          # 验收脚本按宿主随附记录核对旧包 SHA-256、系统和架构。
+          node scripts/smoke-package.mjs dist/release/*-${{ matrix.target }}.wlpkg.gz "../$old"
+      - name: 在 Ubuntu 和 Alpine 离线验证同一份 Linux 安装包
+        if: runner.os == 'Linux'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          stem="dist/release/gallery-$version-${{ matrix.target }}"
+          sha256=$(node -p "require('./$stem.json').sha256")
+          node scripts/smoke-package.mjs "$stem.wlpkg.gz"
+          node scripts/smoke-linux.mjs "$stem.wlpkg.gz" "$sha256"
+          docker run --rm --network none --user node --workdir /tmp \
+            --volume "$PWD/scripts/smoke-linux.mjs:/smoke-linux.mjs:ro" \
+            --volume "$PWD/$stem.wlpkg.gz:/gallery.wlpkg.gz:ro" \
+            node:24-alpine node /smoke-linux.mjs /gallery.wlpkg.gz "$sha256"
       - name: 保存通过验收的安装包和摘要
         uses: actions/upload-artifact@v4
         with:

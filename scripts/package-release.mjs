@@ -7,6 +7,7 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cacheBuild } from "../../whalelife/market/tools/cache-official.mjs";
+import { verifyLinuxPackages } from "./linux-native.mjs";
 
 const checkout = fileURLToPath(new URL("../", import.meta.url));
 const cache = join(checkout, ".artifacts", "official-packages");
@@ -15,15 +16,23 @@ const { version, platform, arch } = JSON.parse(
   await readFile(join(checkout, "dist", "gallery", "BUILD.json"), "utf8"),
 );
 const pkg = JSON.parse(await readFile(join(checkout, "package.json"), "utf8"));
+const args = process.argv.slice(2);
+const candidate = /^--linux-candidate=(x64|arm64)$/.exec(args[0])?.[1];
+const target = candidate
+  ? "linux-" + candidate
+  : process.platform + "-" + process.arch;
 if (
-  platform !== process.platform ||
-  arch !== process.arch ||
-  !["win32-x64", "darwin-arm64"].includes(`${platform}-${arch}`) ||
+  args.length > 1 ||
+  (args.length && !candidate) ||
+  target !== `${platform}-${arch}` ||
+  !["win32-x64", "darwin-arm64", "linux-x64", "linux-arm64"].includes(target) ||
   version !== pkg.version ||
   !/^\d+\.\d+\.\d+$/.test(version)
 ) {
-  throw Error("构建目标、版本与本机或图库源码不匹配，请在目标机器重新构建。");
+  throw Error("安装包目标或版本与构建清单、图库源码不匹配。");
 }
+if (platform === "linux")
+  verifyLinuxPackages(join(checkout, "dist", "gallery"), arch);
 
 const sourceCommit = execFileSync("git", ["rev-parse", "HEAD"], {
   cwd: checkout,
@@ -44,6 +53,10 @@ await copyFile(
   join(output, filename),
 );
 const record = { id: "gallery", ...release, filename, ...metadata };
+if (platform === "linux") {
+  record.libc = ["glibc", "musl"];
+  record.builtOn = process.platform + "-" + process.arch;
+}
 await writeFile(
   join(output, stem + ".json"),
   JSON.stringify(record, null, 2) + "\n",

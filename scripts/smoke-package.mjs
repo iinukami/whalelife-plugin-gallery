@@ -16,7 +16,8 @@ if (process.argv[2] === "--probe-native") {
   const installed = await realpath(process.argv[3]);
   const require = createRequire(join(installed, "index.ts"));
   const modules = join(installed, "node_modules");
-  const target = process.platform + "-" + process.arch;
+  const musl = process.platform === "linux" && require("detect-libc").isNonGlibcLinuxSync();
+  const target = (musl ? "linuxmusl" : process.platform) + "-" + process.arch;
   assert((await realpath(require.resolve("sharp"))).startsWith(join(modules, "sharp") + sep));
   await require("sharp")({ create: { width: 1, height: 2, channels: 3, background: "#246" } }).webp().toBuffer();
   const bindingRoot = join(modules, "@img", "sharp-" + target) + sep;
@@ -32,7 +33,7 @@ if (process.argv[2] === "--probe-native") {
 }
 
 const [candidateFile, previousFile, ...extra] = process.argv.slice(2);
-assert(candidateFile && !extra.length, "Usage: node scripts/smoke-package.mjs <candidate.wlpkg.gz> [official-v0.1.4.wlpkg.gz]");
+assert(candidateFile && !extra.length, "Usage: node scripts/smoke-package.mjs <candidate.wlpkg.gz> [previous.wlpkg.gz]");
 const repo = await realpath(resolve(import.meta.dirname, ".."));
 const host = join(dirname(repo), "whalelife");
 const readJson = async (path) => JSON.parse(await readFile(path, "utf8"));
@@ -66,14 +67,13 @@ async function cachedRelease(path, releaseVersion) {
   return { version: releaseVersion, hostRange: hostVersion, platform: process.platform, arch: process.arch, sha256, dependencies: {} };
 }
 
-// Only the two platform-independent files that write v0.1.4 data are needed.
-// Older unofficial Mac program files have no trusted release identity.
-async function seedLegacyData() {
+// A platform without an official predecessor can still have existing gallery data.
+async function seedLegacyData(legacyVersion) {
   const source = join(run, "legacy-data-writer");
   await mkdir(source);
   await writeFile(join(source, "package.json"), '{"type":"module"}');
   for (const file of ["store.ts", "types.ts"]) {
-    const bytes = execFileSync("git", ["-C", repo, "show", "v0.1.4:src/" + file], { windowsHide: true });
+    const bytes = execFileSync("git", ["-C", repo, "show", "v" + legacyVersion + ":src/" + file], { windowsHide: true });
     await writeFile(join(source, file), bytes);
   }
   const { Store, hash, indexText } = await importFile(join(source, "store.ts"));
@@ -161,14 +161,16 @@ try {
     channels: { web: { persona: "a" } }, memory: { root: "memory" },
   }));
   const candidate = await cachedRelease(candidateFile, version);
-  const previous = previousFile && await cachedRelease(previousFile, "0.1.4");
+  const previous = previousFile && await cachedRelease(previousFile);
   if (previous) {
-    assert(entry.verifiedReleases.some((r) => r.version === previous.version && r.platform === previous.platform &&
-      r.arch === previous.arch && r.sha256 === previous.sha256 && !r.recognitionOnly),
-    "The previous archive must be the host registry's v0.1.4 package for the current machine");
+    const record = entry.verifiedReleases.find((r) => r.platform === previous.platform &&
+      r.arch === previous.arch && r.sha256 === previous.sha256 && !r.recognitionOnly);
+    assert(record && ["0.1.4", "0.1.5"].includes(record.version),
+      "Expected the host registry's v0.1.4 or v0.1.5 package for the current machine");
+    previous.version = record.version;
   }
   app = await boot(run);
-  const saved = await seedLegacyData();
+  const saved = await seedLegacyData(previous?.version ?? "0.1.5");
   if (previous) {
     await install(previous);
     await verifyInstalled(previous, saved);
@@ -194,7 +196,7 @@ try {
   const request = await galleryRequest();
   assert.deepEqual(Buffer.from(await (await request("image?id=" + hash("sha256", gif))).arrayBuffer()), gif);
   console.log(JSON.stringify({ platform: target, node: process.version, hostVersion, version, sha256: candidate.sha256,
-    scenario: previous ? "official v0.1.4 install, staged update rollback, official update" : "install over v0.1.4 data only",
+    scenario: previous ? `official v${previous.version} install, staged update rollback, official update` : "install over v0.1.5 data only",
     passed: ["old original, tags, metadata, vector and settings", "installed native image processing", "upload", "cold restart"] }, null, 2));
 } finally {
   try {

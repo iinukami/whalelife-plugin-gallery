@@ -17,13 +17,22 @@ import { resolve, join, dirname, relative, sep } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
+import { installLinuxPackages } from "./linux-native.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url)),
   out = join(root, "dist", "gallery");
-const target = `${process.platform}-${process.arch}`;
+const machine = `${process.platform}-${process.arch}`;
 const args = process.argv.slice(2);
-if (args.length && (args.length !== 1 || args[0] !== "--target=" + target))
-  throw Error("Native build target must match the running Node.js: " + target);
+const candidate = /^--linux-candidate=(x64|arm64)$/.exec(args[0])?.[1];
+if (
+  args.length > 1 ||
+  (args.length && !candidate && args[0] !== "--target=" + machine)
+)
+  throw Error("Native build target must match the running Node.js: " + machine);
+const platform = candidate ? "linux" : process.platform;
+const arch = candidate ?? process.arch;
+const target = platform + "-" + arch;
+const linux = target === "linux-x64" || target === "linux-arm64";
 if (existsSync(out)) {
   if (
     resolve(realpathSync(out)) !== resolve(out) ||
@@ -68,37 +77,48 @@ const npmCli =
         "npm-cli.js",
       )
     : undefined);
-const npmArgs = ["ls", "--omit=dev", "--all", "--parseable"];
-const result = spawnSync(
-  npmCli ? process.execPath : "npm",
-  npmCli ? [npmCli, ...npmArgs] : npmArgs,
-  { cwd: root, encoding: "utf8", windowsHide: true },
-);
-if (result.status !== 0)
-  throw Error(result.stderr || "Cannot resolve production dependencies");
-for (const p of result.stdout.trim().split(/\r?\n/).slice(1)) {
-  const rel = relative(root, p);
-  if (!rel.startsWith("node_modules" + sep) || rel.split(sep).includes(".."))
-    throw Error("Unexpected dependency path");
-  cpSync(p, join(out, rel), { recursive: true });
+function npm(cwd, params) {
+  return execFileSync(
+    npmCli ? process.execPath : "npm",
+    npmCli ? [npmCli, ...params] : params,
+    { cwd, encoding: "utf8", windowsHide: true },
+  );
+}
+if (linux) {
+  installLinuxPackages(out, arch, npm);
+} else {
+  const paths = npm(root, ["ls", "--omit=dev", "--all", "--parseable"]);
+  for (const p of paths.trim().split(/\r?\n/).slice(1)) {
+    const rel = relative(root, p);
+    if (!rel.startsWith("node_modules" + sep) || rel.split(sep).includes(".."))
+      throw Error("Unexpected dependency path");
+    cpSync(p, join(out, rel), { recursive: true });
+  }
 }
 // sharp can fall back to a different installed binding, including one in the
 // checkout above dist/. Verify the packaged binding before emitting its inventory.
-if (target === "darwin-arm64" || target === "win32-x64") {
+if (target !== machine) {
+  console.log(
+    "Linux candidate assembled. Run smoke-linux.mjs on both libc variants before release.",
+  );
+} else if (linux || target === "darwin-arm64" || target === "win32-x64") {
   const img = join(out, "node_modules", "@img");
-  const native = "sharp-" + target;
-  const libvips = "sharp-libvips-" + target;
-  const expected = target === "darwin-arm64" ? [native, libvips] : [native];
-  const actual = readdirSync(img).filter((name) => name.startsWith("sharp-"));
-  if (
-    expected.length !== actual.length ||
-    expected.some((name) => !actual.includes(name))
-  )
-    throw Error(
-      "Incorrect sharp platform packages; run npm ci --include=optional on " +
-        target,
-    );
   const require = createRequire(join(out, "package.json"));
+  const musl = linux && require("detect-libc").isNonGlibcLinuxSync();
+  const native = "sharp-" + (musl ? "linuxmusl-" + arch : target);
+  const libvips = "sharp-libvips-" + target;
+  if (!linux) {
+    const expected = target === "darwin-arm64" ? [native, libvips] : [native];
+    const actual = readdirSync(img).filter((name) => name.startsWith("sharp-"));
+    if (
+      expected.length !== actual.length ||
+      expected.some((name) => !actual.includes(name))
+    )
+      throw Error(
+        "Incorrect sharp platform packages; run npm ci --include=optional on " +
+          target,
+      );
+  }
   if (target === "darwin-arm64") {
     const dylib = require.resolve("@img/" + libvips + "/binary");
     if (
@@ -142,8 +162,8 @@ writeFileSync(
       version: JSON.parse(readFileSync(join(out, "package.json"), "utf8"))
         .version,
       node: process.version,
-      platform: process.platform,
-      arch: process.arch,
+      platform,
+      arch,
       files,
     },
     null,
