@@ -1,0 +1,92 @@
+# Copyright (c) 2026 iinukami and contributors.
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
+name: 图库 v0.1.6 在 macOS 15 上的原生验收
+
+on:
+  push:
+    branches: [codex/gallery-v016-mac15-1229]
+
+permissions:
+  contents: read
+
+jobs:
+  native-package:
+    name: ${{ matrix.target }} 安装包
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: darwin-arm64
+            arch: arm64
+    defaults:
+      run:
+        shell: bash
+        working-directory: whalelife-plugin-gallery
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0a9ff206880e2979f582b7a2a75cc10bb6424d67
+          path: whalelife-plugin-gallery
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 检出宿主 v0.1.41 及最低兼容版本的历史
+        uses: actions/checkout@v4
+        with:
+          repository: iinukami/whalelife
+          ref: 1fa7c63fb31520a1b5df2a9ef4237b0d64f8f235
+          path: whalelife
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          architecture: ${{ matrix.arch }}
+      - name: 安装宿主依赖
+        working-directory: whalelife
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: 安装本机平台依赖
+        run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
+      - name: 类型检查和原生构建
+        run: |
+          npm run check
+          npm run build -- --target=${{ matrix.target }}
+      # 用原生 PowerShell 运行 Windows 测试，避免 Git Bash 的 tar 把盘符识别为远端地址。
+      - name: Windows 新旧宿主兼容测试
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: npm test
+      - name: macOS 和 Linux 新旧宿主兼容测试
+        if: runner.os != 'Windows'
+        run: npm test
+      - name: 生成对应平台的官方格式安装包
+        run: node scripts/package-release.mjs
+      - name: 验证 Windows 与 Apple Silicon 正式旧包升级
+        if: runner.os != 'Linux'
+        run: |
+          old="gallery-0.1.5-${{ matrix.target }}.wlpkg.gz"
+          curl --fail --location --retry 2 --output "../$old" "https://github.com/iinukami/whalelife-plugin-gallery/releases/download/v0.1.5/$old"
+          # 验收脚本按宿主随附记录核对旧包 SHA-256、系统和架构。
+          node scripts/smoke-package.mjs dist/release/*-${{ matrix.target }}.wlpkg.gz "../$old"
+      - name: 在 Ubuntu 和 Alpine 离线验证同一份 Linux 安装包
+        if: runner.os == 'Linux'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          stem="dist/release/gallery-$version-${{ matrix.target }}"
+          sha256=$(node -p "require('./$stem.json').sha256")
+          node scripts/smoke-package.mjs "$stem.wlpkg.gz"
+          node scripts/smoke-linux.mjs "$stem.wlpkg.gz" "$sha256"
+          docker run --rm --network none --user node --workdir /tmp \
+            --volume "$PWD/scripts/smoke-linux.mjs:/smoke-linux.mjs:ro" \
+            --volume "$PWD/$stem.wlpkg.gz:/gallery.wlpkg.gz:ro" \
+            node:24-alpine node /smoke-linux.mjs /gallery.wlpkg.gz "$sha256"
+      - name: 保存通过验收的安装包和摘要
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-${{ matrix.target }}-${{ github.sha }}
+          path: whalelife-plugin-gallery/dist/release/
+          if-no-files-found: error
+          compression-level: 0
