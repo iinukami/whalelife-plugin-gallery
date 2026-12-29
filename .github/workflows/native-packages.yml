@@ -57,8 +57,12 @@ jobs:
           npm run check
           npm run build -- --target=${{ matrix.target }}
       # 用原生 PowerShell 运行 Windows 测试，避免 Git Bash 的 tar 把盘符识别为远端地址。
-      - name: 检查两个宿主版本上的插件兼容性
-        shell: ${{ matrix.target == 'win32-x64' && 'pwsh' || 'bash' }}
+      - name: Windows 新旧宿主兼容测试
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: npm test
+      - name: macOS 新旧宿主兼容测试
+        if: matrix.target == 'darwin-arm64'
         run: npm test
       - name: 生成对应平台的官方格式安装包
         run: node scripts/package-release.mjs
