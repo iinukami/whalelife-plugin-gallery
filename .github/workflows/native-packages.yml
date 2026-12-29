@@ -56,6 +56,10 @@ jobs:
         run: |
           npm run check
           npm run build -- --target=${{ matrix.target }}
+          # Git Bash 的 GNU tar 会把旧宿主压缩包路径中的盘符当作远端主机。
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            export PATH="$(cygpath -u "$WINDIR")/System32:$PATH"
+          fi
           npm test
       - name: 生成对应平台的官方格式安装包
         run: node scripts/package-release.mjs
