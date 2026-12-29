@@ -22,7 +22,7 @@ jobs:
           - runner: windows-2025
             target: win32-x64
             arch: x64
-          - runner: macos-15
+          - runner: macos-26
             target: darwin-arm64
             arch: arm64
     defaults:
@@ -52,15 +52,14 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: 安装本机平台依赖
         run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
-      - name: 类型检查、原生构建及宿主兼容测试
+      - name: 类型检查和原生构建
         run: |
           npm run check
           npm run build -- --target=${{ matrix.target }}
-          # Git Bash 的 GNU tar 会把旧宿主压缩包路径中的盘符当作远端主机。
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            export PATH="$(cygpath -u "$WINDIR")/System32:$PATH"
-          fi
-          npm test
+      # 用原生 PowerShell 运行 Windows 测试，避免 Git Bash 的 tar 把盘符识别为远端地址。
+      - name: 检查两个宿主版本上的插件兼容性
+        shell: ${{ matrix.target == 'win32-x64' && 'pwsh' || 'bash' }}
+        run: npm test
       - name: 生成对应平台的官方格式安装包
         run: node scripts/package-release.mjs
       - name: 验证 Windows 正式旧包升级
